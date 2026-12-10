@@ -53,6 +53,14 @@ export class PostsController {
     return this._postsService.getStatistics(org.id, id);
   }
 
+  @Get('/:id/navigate')
+  async getPostNavigate(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string
+  ) {
+    return this._postsService.getPostNavigate(org.id, id);
+  }
+
   @Get('/:id/missing')
   async getMissingContent(
     @GetOrgFromRequest() org: Organization,

@@ -887,6 +887,40 @@ export class PostsService {
     return this.groupForEditor(posts, convertToJPEG);
   }
 
+  async getPostNavigate(orgId: string, id: string) {
+    const rawPosts = await this.getPostsRecursively(id, true, orgId);
+    if (!rawPosts?.[0]) {
+      throw new NotFoundException('Post not found');
+    }
+
+    const rootPost = rawPosts[0];
+    const { prev, next } = await this._postRepository.getPostNeighbors(
+      orgId,
+      rootPost.integrationId,
+      new Date(rootPost.publishDate),
+      rootPost.id
+    );
+
+    const posts = rawPosts.map(
+      ({ childrenPost, batchId, automationId, ...p }: any) => ({
+        ...p,
+        ...(p.integration
+          ? {
+              integration: {
+                id: p.integration.id,
+                name: p.integration.name,
+                picture: p.integration.picture,
+                providerIdentifier: p.integration.providerIdentifier,
+                profile: p.integration.profile,
+              },
+            }
+          : {}),
+      })
+    );
+
+    return { posts, prev, next };
+  }
+
   async getOldPosts(orgId: string, date: string) {
     return this._postRepository.getOldPosts(orgId, date);
   }

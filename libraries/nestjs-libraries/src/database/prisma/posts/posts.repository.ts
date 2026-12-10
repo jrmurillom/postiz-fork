@@ -722,6 +722,47 @@ export class PostsRepository {
     return this.decryptIntegration(post);
   }
 
+  async getPostNeighbors(
+    orgId: string,
+    integrationId: string,
+    publishDate: Date,
+    id: string
+  ) {
+    const baseWhere = {
+      organizationId: orgId,
+      integrationId,
+      deletedAt: null,
+      parentPostId: null,
+    };
+
+    const [prev, next] = await Promise.all([
+      this._post.model.post.findFirst({
+        where: {
+          ...baseWhere,
+          OR: [
+            { publishDate: { lt: publishDate } },
+            { publishDate, id: { lt: id } },
+          ],
+        },
+        orderBy: [{ publishDate: 'desc' }, { id: 'desc' }],
+        select: { id: true, publishDate: true },
+      }),
+      this._post.model.post.findFirst({
+        where: {
+          ...baseWhere,
+          OR: [
+            { publishDate: { gt: publishDate } },
+            { publishDate, id: { gt: id } },
+          ],
+        },
+        orderBy: [{ publishDate: 'asc' }, { id: 'asc' }],
+        select: { id: true, publishDate: true },
+      }),
+    ]);
+
+    return { prev, next };
+  }
+
   updatePost(id: string, postId: string, releaseURL: string) {
     return this._post.model.post.update({
       where: {
