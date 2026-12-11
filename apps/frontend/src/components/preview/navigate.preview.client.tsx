@@ -1,18 +1,16 @@
 'use client';
 
-import { FC, useCallback, useEffect } from 'react';
+import { FC, useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
-import useSWR from 'swr';
+import useSWR, { preload } from 'swr';
 import clsx from 'clsx';
 import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
 import { sanitizePostContent } from '@gitroom/helpers/utils/sanitize.post.content';
 import SafeImage from '@gitroom/react/helpers/safe.image';
 import { VideoOrImage } from '@gitroom/react/helpers/video.or.image';
-import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import { PlatformIcon } from '@gitroom/frontend/components/ui/platform.icon.component';
 import { CreationMethodBadge } from '@gitroom/frontend/components/launches/creation.method.badge';
-import { fromUtc } from '@gitroom/frontend/components/layout/set.timezone';
+import { getTimezone } from '@gitroom/frontend/components/layout/set.timezone';
 
 interface NeighborRef {
   id: string;
@@ -38,25 +36,91 @@ const isEditableTarget = (target: EventTarget | null) => {
   );
 };
 
+const capitalize = (text: string) =>
+  text ? text.charAt(0).toUpperCase() + text.slice(1) : text;
+
+const formatLatamDate = (
+  isoDate: string,
+  variant: 'full' | 'short'
+): string => {
+  const parsed = new Date(isoDate);
+  if (Number.isNaN(parsed.getTime())) {
+    return isoDate;
+  }
+
+  const options: Intl.DateTimeFormatOptions =
+    variant === 'full'
+      ? {
+          weekday: 'long',
+          day: 'numeric',
+          month: 'long',
+          year: 'numeric',
+          hour: 'numeric',
+          minute: '2-digit',
+          hour12: true,
+        }
+      : {
+          weekday: 'short',
+          day: 'numeric',
+          month: 'short',
+          hour: 'numeric',
+          minute: '2-digit',
+          hour12: true,
+        };
+
+  try {
+    const tz = getTimezone();
+    const formatted = new Intl.DateTimeFormat('es-MX', {
+      ...options,
+      ...(tz ? { timeZone: tz } : {}),
+    }).format(parsed);
+    return variant === 'full' ? capitalize(formatted) : formatted;
+  } catch {
+    const formatted = new Intl.DateTimeFormat('es-MX', options).format(parsed);
+    return variant === 'full' ? capitalize(formatted) : formatted;
+  }
+};
+
 export const NavigatePreviewClient: FC<{ id: string }> = ({ id }) => {
   const fetch = useFetch();
-  const router = useRouter();
-  const t = useT();
+  const [currentId, setCurrentId] = useState(id);
 
-  const load = useCallback(async (path: string): Promise<NavigateResponse> => {
-    const res = await fetch(path);
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status}`);
-    }
-    return res.json();
-  }, [fetch]);
+  useEffect(() => {
+    setCurrentId(id);
+  }, [id]);
 
-  const { data, error, isLoading } = useSWR<NavigateResponse>(
-    `/posts/${id}/navigate`,
+  useEffect(() => {
+    const onPopState = () => {
+      const match = window.location.pathname.match(/\/navigate\/([^/?#]+)/);
+      if (match?.[1]) {
+        setCurrentId(decodeURIComponent(match[1]));
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const load = useCallback(
+    async (path: string): Promise<NavigateResponse> => {
+      const res = await fetch(path);
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      return res.json();
+    },
+    [fetch]
+  );
+
+  const { data, error, isLoading, isValidating } = useSWR<NavigateResponse>(
+    `/posts/${currentId}/navigate`,
     load,
     {
       revalidateOnFocus: false,
+      revalidateIfStale: false,
+      revalidateOnReconnect: false,
       shouldRetryOnError: false,
+      keepPreviousData: true,
+      dedupingInterval: 60000,
     }
   );
 
@@ -65,12 +129,34 @@ export const NavigatePreviewClient: FC<{ id: string }> = ({ id }) => {
 
   const goTo = useCallback(
     (targetId?: string | null) => {
-      if (targetId) {
-        router.push(`/navigate/${targetId}`);
+      if (!targetId || targetId === currentId) {
+        return;
       }
+      window.history.pushState(null, '', `/navigate/${targetId}`);
+      setCurrentId(targetId);
     },
-    [router]
+    [currentId]
   );
+
+  // Prefetch 1 hop ahead/behind so pressing arrows renders in 0ms from cache
+  useEffect(() => {
+    const prevId = prev?.id;
+    const nextId = next?.id;
+    if (!prevId && !nextId) {
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      if (nextId) {
+        preload(`/posts/${nextId}/navigate`, load);
+      }
+      if (prevId) {
+        preload(`/posts/${prevId}/navigate`, load);
+      }
+    }, 120);
+
+    return () => window.clearTimeout(timer);
+  }, [load, next?.id, prev?.id]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -90,10 +176,10 @@ export const NavigatePreviewClient: FC<{ id: string }> = ({ id }) => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [goTo, next?.id, prev?.id]);
 
-  if (isLoading) {
+  if (isLoading && !data) {
     return (
       <div className="text-newTextColor fixed start-0 top-0 w-full h-full flex justify-center items-center text-[16px]">
-        {t('loading', 'Loading...')}
+        Cargando publicación...
       </div>
     );
   }
@@ -101,12 +187,12 @@ export const NavigatePreviewClient: FC<{ id: string }> = ({ id }) => {
   if (error || !data?.posts?.length) {
     return (
       <div className="text-newTextColor fixed start-0 top-0 w-full h-full flex flex-col gap-[12px] justify-center items-center text-[18px]">
-        <div>{t('post_not_found', 'Post not found')}</div>
+        <div>Publicación no encontrada</div>
         <Link
           href="/"
           className="text-[14px] underline text-textItemBlur hover:text-newTextColor"
         >
-          {t('back_to_calendar', 'Back to calendar')}
+          Volver al calendario
         </Link>
       </div>
     );
@@ -123,11 +209,14 @@ export const NavigatePreviewClient: FC<{ id: string }> = ({ id }) => {
             <SafeImage src="/postiz.svg" width={36} height={36} alt="Logo" />
           </Link>
           <div className="flex flex-col">
-            <div className="text-[12px] text-textItemBlur">
-              {t('publication_date', 'Publication Date:')}
+            <div className="text-[12px] text-textItemBlur flex items-center gap-[8px]">
+              <span>Fecha de publicación:</span>
+              {isValidating && (
+                <span className="text-[11px] opacity-75">Actualizando...</span>
+              )}
             </div>
             <div className="text-[14px] font-[600] text-newTextColor">
-              {fromUtc(root.publishDate).format('ddd, MMM D, YYYY h:mm A')}
+              {formatLatamDate(root.publishDate, 'full')}
             </div>
           </div>
         </div>
@@ -138,9 +227,7 @@ export const NavigatePreviewClient: FC<{ id: string }> = ({ id }) => {
             disabled={!prev}
             onClick={() => goTo(prev?.id)}
             title={
-              prev
-                ? fromUtc(prev.publishDate).format('MMM D, YYYY h:mm A')
-                : undefined
+              prev ? formatLatamDate(prev.publishDate, 'full') : undefined
             }
             className={clsx(
               'px-[12px] py-[8px] rounded-[8px] border border-newTableBorder text-[13px] font-[500] flex items-center gap-[6px] transition-colors',
@@ -150,10 +237,10 @@ export const NavigatePreviewClient: FC<{ id: string }> = ({ id }) => {
             )}
           >
             <span>&larr;</span>
-            <span>{t('previous', 'Previous')}</span>
+            <span>Anterior</span>
             {prev && (
               <span className="hidden sm:inline text-[11px] text-textItemBlur">
-                ({fromUtc(prev.publishDate).format('MMM D, HH:mm')})
+                ({formatLatamDate(prev.publishDate, 'short')})
               </span>
             )}
           </button>
@@ -163,9 +250,7 @@ export const NavigatePreviewClient: FC<{ id: string }> = ({ id }) => {
             disabled={!next}
             onClick={() => goTo(next?.id)}
             title={
-              next
-                ? fromUtc(next.publishDate).format('MMM D, YYYY h:mm A')
-                : undefined
+              next ? formatLatamDate(next.publishDate, 'full') : undefined
             }
             className={clsx(
               'px-[12px] py-[8px] rounded-[8px] border border-newTableBorder text-[13px] font-[500] flex items-center gap-[6px] transition-colors',
@@ -176,27 +261,38 @@ export const NavigatePreviewClient: FC<{ id: string }> = ({ id }) => {
           >
             {next && (
               <span className="hidden sm:inline text-[11px] text-textItemBlur">
-                ({fromUtc(next.publishDate).format('MMM D, HH:mm')})
+                ({formatLatamDate(next.publishDate, 'short')})
               </span>
             )}
-            <span>{t('next', 'Next')}</span>
+            <span>Siguiente</span>
             <span>&rarr;</span>
           </button>
 
           <Link
-            href={`/p/${id}?share=true`}
+            href={`/p/${currentId}?share=true`}
             target="_blank"
             className="px-[10px] py-[8px] rounded-[8px] border border-newTableBorder text-[12px] text-textItemBlur hover:text-newTextColor"
-            title={t('open_public_preview', 'Open public preview')}
+            title="Abrir vista pública para compartir"
           >
-            {t('share_preview', 'Public preview')}
+            Vista pública
           </Link>
         </div>
       </div>
 
-      <div className="flex flex-col gap-[8px]">
+      <div
+        className={clsx(
+          'flex flex-col gap-[8px] transition-opacity duration-100',
+          isValidating && 'opacity-75'
+        )}
+      >
         {posts.map((p: any, index: number) => {
-          const media = JSON.parse(p?.image || '[]');
+          let media: any[] = [];
+          try {
+            media = JSON.parse(p?.image || '[]');
+          } catch {
+            media = [];
+          }
+
           return (
             <div
               key={String(p.id)}

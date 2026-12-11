@@ -722,45 +722,113 @@ export class PostsRepository {
     return this.decryptIntegration(post);
   }
 
-  async getPostNeighbors(
-    orgId: string,
-    integrationId: string,
-    publishDate: Date,
-    id: string
-  ) {
-    const baseWhere = {
-      organizationId: orgId,
-      integrationId,
-      deletedAt: null,
-      parentPostId: null,
+  async getPostNavigationPayload(orgId: string, id: string) {
+    const target = await this._post.model.post.findFirst({
+      where: {
+        id,
+        organizationId: orgId,
+        deletedAt: null,
+      },
+      select: {
+        id: true,
+        group: true,
+        integrationId: true,
+        publishDate: true,
+        parentPostId: true,
+      },
+    });
+
+    if (!target) {
+      return null;
+    }
+
+    const fetchGroupPosts = () =>
+      this._post.model.post.findMany({
+        where: {
+          group: target.group,
+          organizationId: orgId,
+          deletedAt: null,
+        },
+        select: {
+          id: true,
+          content: true,
+          image: true,
+          publishDate: true,
+          state: true,
+          releaseURL: true,
+          creationMethod: true,
+          parentPostId: true,
+          integrationId: true,
+          integration: {
+            select: {
+              id: true,
+              name: true,
+              picture: true,
+              providerIdentifier: true,
+              profile: true,
+            },
+          },
+        },
+      });
+
+    const fetchNeighbors = (
+      integrationId: string,
+      anchorDate: Date,
+      anchorId: string
+    ) => {
+      const baseWhere = {
+        organizationId: orgId,
+        integrationId,
+        deletedAt: null,
+        parentPostId: null,
+      };
+
+      return Promise.all([
+        this._post.model.post.findFirst({
+          where: {
+            ...baseWhere,
+            OR: [
+              { publishDate: { lt: anchorDate } },
+              { publishDate: anchorDate, id: { lt: anchorId } },
+            ],
+          },
+          orderBy: [{ publishDate: 'desc' }, { id: 'desc' }],
+          select: { id: true, publishDate: true },
+        }),
+        this._post.model.post.findFirst({
+          where: {
+            ...baseWhere,
+            OR: [
+              { publishDate: { gt: anchorDate } },
+              { publishDate: anchorDate, id: { gt: anchorId } },
+            ],
+          },
+          orderBy: [{ publishDate: 'asc' }, { id: 'asc' }],
+          select: { id: true, publishDate: true },
+        }),
+      ]);
     };
 
-    const [prev, next] = await Promise.all([
-      this._post.model.post.findFirst({
-        where: {
-          ...baseWhere,
-          OR: [
-            { publishDate: { lt: publishDate } },
-            { publishDate, id: { lt: id } },
-          ],
-        },
-        orderBy: [{ publishDate: 'desc' }, { id: 'desc' }],
-        select: { id: true, publishDate: true },
-      }),
-      this._post.model.post.findFirst({
-        where: {
-          ...baseWhere,
-          OR: [
-            { publishDate: { gt: publishDate } },
-            { publishDate, id: { gt: id } },
-          ],
-        },
-        orderBy: [{ publishDate: 'asc' }, { id: 'asc' }],
-        select: { id: true, publishDate: true },
-      }),
-    ]);
+    if (!target.parentPostId) {
+      const [groupPosts, [prev, next]] = await Promise.all([
+        fetchGroupPosts(),
+        fetchNeighbors(target.integrationId, target.publishDate, target.id),
+      ]);
+      return groupPosts.length ? { groupPosts, prev, next } : null;
+    }
 
-    return { prev, next };
+    const groupPosts = await fetchGroupPosts();
+    if (!groupPosts.length) {
+      return null;
+    }
+    const root = groupPosts.find((p) => !p.parentPostId) || groupPosts[0];
+    const [prev, next] = await fetchNeighbors(
+      root.integrationId,
+      root.publishDate,
+      root.id
+    );
+
+    return { groupPosts, prev, next };
   }
 
   updatePost(id: string, postId: string, releaseURL: string) {

@@ -1588,7 +1588,7 @@ const NavigatePostIcon = () => {
       viewBox="0 0 24 24"
       fill="none"
       data-tooltip-id="tooltip"
-      data-tooltip-content={t('navigate_posts', 'Navigate')}
+      data-tooltip-content={t('navigate_posts', 'Navegar publicaciones')}
     >
       <path
         d="M7 16L3 12M3 12L7 8M3 12H21M17 8L21 12M21 12L17 16"

@@ -888,37 +888,22 @@ export class PostsService {
   }
 
   async getPostNavigate(orgId: string, id: string) {
-    const rawPosts = await this.getPostsRecursively(id, true, orgId);
-    if (!rawPosts?.[0]) {
+    const payload = await this._postRepository.getPostNavigationPayload(
+      orgId,
+      id
+    );
+    if (!payload?.groupPosts?.length) {
       throw new NotFoundException('Post not found');
     }
 
-    const rootPost = rawPosts[0];
-    const { prev, next } = await this._postRepository.getPostNeighbors(
-      orgId,
-      rootPost.integrationId,
-      new Date(rootPost.publishDate),
-      rootPost.id
-    );
+    const arranged = this.arrangePostsByGroup(payload.groupPosts, undefined);
+    const posts = arranged.length ? arranged : payload.groupPosts;
 
-    const posts = rawPosts.map(
-      ({ childrenPost, batchId, automationId, ...p }: any) => ({
-        ...p,
-        ...(p.integration
-          ? {
-              integration: {
-                id: p.integration.id,
-                name: p.integration.name,
-                picture: p.integration.picture,
-                providerIdentifier: p.integration.providerIdentifier,
-                profile: p.integration.profile,
-              },
-            }
-          : {}),
-      })
-    );
-
-    return { posts, prev, next };
+    return {
+      posts,
+      prev: payload.prev,
+      next: payload.next,
+    };
   }
 
   async getOldPosts(orgId: string, date: string) {
